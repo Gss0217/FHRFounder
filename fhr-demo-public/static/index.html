@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FHRFounder Multi-Task Predictor</title>
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, Arial, sans-serif;
+         max-width: 1200px; margin: 20px auto; padding: 0 20px;
+         color: #2c3e50; background: #fafbfc; }
+  h1 { font-size: 26px; margin-bottom: 4px; }
+  .subtitle { color: #7a8694; font-size: 14px; margin-bottom: 24px; }
+  .card { background: white; border: 1px solid #e1e6eb;
+          border-radius: 10px; padding: 20px; margin: 14px 0;
+          box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  select, textarea, input[type=number] {
+    width: 100%; padding: 9px 12px; border: 1px solid #d1d7de;
+    border-radius: 6px; font-size: 14px; font-family: inherit;
+    transition: border-color .2s;
+  }
+  select:focus, textarea:focus, input:focus {
+    outline: none; border-color: #3182BD;
+  }
+  button { background: #3182BD; color: white; border: none;
+           padding: 11px 28px; border-radius: 6px; cursor: pointer;
+           font-size: 15px; font-weight: 500;
+           transition: background .2s; }
+  button:hover { background: #1c5a8a; }
+  button:disabled { background: #a0b8cd; cursor: not-allowed; }
+  .result { font-size: 30px; font-weight: 600; text-align: center;
+            padding: 22px; border-radius: 10px; margin: 16px 0; }
+  .pos { background: #fdecea; color: #B2182B; }
+  .neg { background: #eaf4fb; color: #2166AC; }
+  .label { color: #5a6a7a; font-size: 13px; display: block;
+           margin-bottom: 4px; }
+  .plot-card { display: none; }
+  .sample-btn {
+    background: #eaf4fb; color: #2166AC;
+    border: 1px solid #b8d4e8;
+    padding: 6px 14px; border-radius: 6px; cursor: pointer;
+    font-size: 13px; margin: 2px 4px 2px 0;
+    transition: all 0.15s;
+  }
+  .sample-btn:hover { background: #d0e6f5; border-color: #3182BD; }
+  #sampleStatus {
+    margin-top: 8px; color: #3182BD; font-weight: 600; font-size: 13px;
+  }
+body{max-width:1320px;background:#edf3f5;color:#153446;display:grid;grid-template-columns:310px minmax(0,1fr);gap:14px 24px;margin:20px auto}h1,.subtitle{grid-column:1/-1;margin:0}h1{font-size:34px;letter-spacing:-1px}.subtitle{padding-bottom:17px;border-bottom:1px solid #d0dee4}.demo-inputs,.demo-results{min-width:0}.card{border-color:#d6e4e8;border-radius:14px;margin:0 0 12px;box-shadow:0 3px 12px #17374908}.grid-4{grid-template-columns:repeat(2,minmax(0,1fr))}.result.pos,.result.neg{margin:0 0 12px;background:#e2f2ef;color:#096372;text-align:left;padding:16px 22px}.plot-card{padding:5px 12px}#btnPredict{width:100%;background:#096b79}.sample-btn{background:#ecf6f5;color:#095e69;border-color:#c4dfdf}textarea{resize:vertical}#fileInput{max-width:100%}@media(max-width:760px){body{grid-template-columns:minmax(0,1fr)}}
+#fileInput{font-size:12px!important;width:100%}div:has(>#fileInput){flex-wrap:wrap}.demo-inputs .card{padding:15px}.demo-results .plot-card{overflow:hidden}
+
+</style>
+</head>
+<body>
+
+<h1>FHRFounder</h1>
+<p class="subtitle">合成胎心率信号与 Grad-CAM 演示 · 演示分数无临床含义</p>
+
+<aside class="demo-inputs">
+<!-- 任务选择 -->
+<div class="card">
+  <label class="label">任务</label>
+  <select id="taskSelect"></select>
+</div>
+
+<!-- 信号输入 -->
+<div class="card">
+  <label class="label">信号（逗号分隔，100–5,000 个点）</label>
+  <textarea id="signalText" rows="3"
+    placeholder="0.1,0.2,0.15,..."></textarea>
+
+  <!-- 示例按钮区 -->
+  <div id="sampleButtons" style="margin-top:12px;">
+    <span class="label" style="margin-right:8px;">快速载入示例：</span>
+    <span id="sampleBtnContainer"></span>
+  </div>
+
+  <!-- ★ 去掉 .npy，改成 .csv / .txt / .json -->
+  <div style="margin-top:10px;display:flex;gap:10px;align-items:center;">
+    <input type="file" id="fileInput" accept=".csv,.txt,.json" style="font-size:13px;">
+    <span class="label" style="margin:0;">或上传文件（.csv / .txt / .json）</span>
+  </div>
+</div>
+
+<div id="clinFields" hidden></div>
+<!-- 按钮 -->
+<div style="text-align:center;margin:20px 0;">
+  <button id="btnPredict" onclick="runPredict()">运行预测</button>
+</div>
+
+</aside>
+<main class="demo-results">
+<!-- 结果 -->
+<div id="resultBox" style="display:none;">
+  <div id="result" class="result"></div>
+</div>
+
+<!-- 图 -->
+<div id="signalPlot" class="card plot-card"></div>
+<div id="camPlot" class="card plot-card"></div>
+</main>
+
+<script>
+// ============================================================
+// 全局状态
+// ============================================================
+let TASKS = [];
+let CURRENT_TASK = null;
+let SAMPLES_INDEX = {};
+
+
+// ============================================================
+// 示例样本索引
+// ============================================================
+async function loadSamplesIndex() {
+  try {
+    const res = await fetch('/static/samples/index.json');
+    if (!res.ok) throw new Error('index.json not found');
+    SAMPLES_INDEX = await res.json();
+    console.log('✅ 示例索引已加载:', Object.keys(SAMPLES_INDEX));
+  } catch (e) {
+    console.warn('未找到示例样本索引，跳过', e);
+    SAMPLES_INDEX = {};
+  }
+}
+
+
+function renderSampleButtons(taskId) {
+  const container = document.getElementById('sampleBtnContainer');
+  const samples = SAMPLES_INDEX[taskId] || [];
+
+  // 清除旧状态提示
+  const old = document.getElementById('sampleStatus');
+  if (old) old.remove();
+
+  if (samples.length === 0) {
+    container.innerHTML =
+      '<span class="label" style="color:#94a3b8;">（此任务无预置示例）</span>';
+    return;
+  }
+
+  // 按钮统一叫 Example N
+  container.innerHTML = samples.map((s, i) =>
+    `<button class="sample-btn"
+             data-task="${taskId}"
+             data-file="${s.file}"
+             onclick="loadSample('${taskId}', '${s.file}')">
+       Example ${i + 1}
+     </button>`
+  ).join(' ');
+}
+
+
+async function loadSample(taskId, file) {
+  const url = `/static/samples/${taskId}/${file}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('样本加载失败: ' + url);
+    const data = await res.json();
+
+    // 填入信号
+    document.getElementById('signalText').value = data.signal.join(',');
+
+    // 填入临床特征
+    for (const [key, val] of Object.entries(data.clinical || {})) {
+      const input = document.querySelector(
+        `#clinFields input[data-feature="${key}"]`);
+      if (input) input.value = val;
+    }
+
+    // 状态提示
+    const status = document.createElement('div');
+    status.id = 'sampleStatus';
+    status.textContent = '✅ 已载入示例样本';
+
+    const old = document.getElementById('sampleStatus');
+    if (old) old.remove();
+    document.getElementById('sampleButtons').appendChild(status);
+  } catch (err) {
+    alert('载入示例失败：' + err.message);
+  }
+}
+
+
+// ============================================================
+// 任务列表
+// ============================================================
+async function loadTasks() {
+  const res = await fetch('/api/tasks');
+  const data = await res.json();
+  TASKS = data.tasks;
+
+  const sel = document.getElementById('taskSelect');
+  if (TASKS.length === 0) {
+    sel.innerHTML = '<option>无可用任务</option>';
+    return;
+  }
+  sel.innerHTML = TASKS.map(t =>
+    `<option value="${t.id}">${t.display_name}</option>`
+  ).join('');
+  sel.onchange = onTaskChange;
+  onTaskChange();
+}
+
+
+// ============================================================
+// 任务切换
+// ============================================================
+function onTaskChange() {
+  const id = document.getElementById('taskSelect').value;
+  CURRENT_TASK = TASKS.find(x => x.id === id);
+  if (!CURRENT_TASK) return;
+
+  const t = CURRENT_TASK;
+
+  // 动态生成临床特征输入框
+  const fields = document.getElementById('clinFields');
+  fields.innerHTML = (t.clinical_features || []).map(c =>
+    `<div>
+       <label class="label">${c}</label>
+       <input type="number" step="0.1" data-feature="${c}" id="clin_${c}">
+     </div>`
+  ).join('') || '<div class="label">此任务无临床特征</div>';
+
+  // 渲染示例按钮
+  renderSampleButtons(id);
+
+  // 清空之前的图和状态
+  document.getElementById('resultBox').style.display = 'none';
+  document.getElementById('signalPlot').style.display = 'none';
+  document.getElementById('camPlot').style.display = 'none';
+  document.getElementById('signalText').value = '';
+}
+
+
+// ============================================================
+// 文件读取（.csv / .txt / .json）
+// ============================================================
+document.getElementById('fileInput').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const text = await f.text();
+  let vals;
+  try {
+    if (text.trim().startsWith('[')) {
+      // JSON 数组格式
+      vals = JSON.parse(text);
+    } else {
+      // csv / txt：逗号 / 空格 / 分号分隔
+      vals = text.split(/[\s,;]+/).map(parseFloat).filter(x => !isNaN(x));
+    }
+    document.getElementById('signalText').value = vals.join(',');
+  } catch (err) {
+    alert('文件解析失败：' + err.message);
+  }
+});
+
+
+// ============================================================
+// 预测
+// ============================================================
+async function runPredict() {
+  const task_id = document.getElementById('taskSelect').value;
+  const sigTxt = document.getElementById('signalText').value.trim();
+  if (!sigTxt) { alert("请先输入信号"); return; }
+
+  const signal = sigTxt.split(',').map(x => parseFloat(x.trim()))
+                       .filter(x => !isNaN(x));
+  if (signal.length < 100) { alert("信号太短（100–5,000 个点）"); return; }
+
+  const clinical = {};
+  document.querySelectorAll('#clinFields input').forEach(inp => {
+    const v = parseFloat(inp.value);
+    if (!isNaN(v)) clinical[inp.dataset.feature] = v;
+  });
+
+  const btn = document.getElementById('btnPredict');
+  btn.disabled = true;
+  btn.textContent = '⏳ 计算中...';
+
+  try {
+    const res = await fetch('/api/predict', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ task_id, signal, clinical })
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    renderResult(data);
+  } catch (err) {
+    alert('预测失败：' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '运行预测';
+  }
+}
+
+
+// ============================================================
+// 渲染结果
+// ============================================================
+function renderResult(data) {
+  const box = document.getElementById('resultBox');
+  const el = document.getElementById('result');
+  box.style.display = 'block';
+
+  if (data.task_type === 'binary') {
+    const p = data.probability;
+    el.textContent = `演示模型输出：${(p * 100).toFixed(1)}%`;
+    el.className = 'result ' + (p >= 0.5 ? 'pos' : 'neg');
+  } else {
+    const probs = data.probabilities;
+    el.textContent = '多分类：' + probs.map((p, i) =>
+      `C${i}: ${(p*100).toFixed(1)}%`).join('  |  ');
+    el.className = 'result neg';
+  }
+
+  const t = [...Array(data.signal.length).keys()];
+
+  const sampleRange = [0, Math.max(1, t.length - 1)];
+  document.getElementById('signalPlot').style.display = 'block';
+  document.getElementById('camPlot').style.display = 'block';
+
+  // 信号 + CAM 背景
+  Plotly.newPlot('signalPlot', [{
+    x: t, y: data.signal, type: 'scatter', mode: 'lines',
+    line: {color: '#252525', width: 1}, name: 'FHR'
+  }], {
+    title: {text: '胎心率波形', font: {size: 14}},
+    xaxis: {title: '采样点', range: sampleRange, gridcolor: '#f0f3f6'},
+    yaxis: {title: 'FHR (bpm)', gridcolor: '#f0f3f6'},
+    height: 320,
+    shapes: data.cam.map((v, i) => ({
+      type: 'rect', xref: 'x', yref: 'paper',
+      x0: i, x1: i + 1, y0: 0, y1: 1,
+      fillcolor: `rgba(107,174,214,${v * 0.55})`,
+      line: {width: 0}
+    })),
+    margin: {l: 55, r: 20, t: 50, b: 50},
+    plot_bgcolor: 'white',
+    paper_bgcolor: 'white'
+  }, {responsive: true});
+
+  // CAM 曲线
+  Plotly.newPlot('camPlot', [{
+    x: t, y: data.cam, type: 'scatter', mode: 'lines',
+    fill: 'tozeroy', line: {color: '#3182BD', width: 1.5},
+    fillcolor: 'rgba(107,174,214,0.5)'
+  }], {
+    title: {text: 'Grad-CAM 时间归因', font: {size: 14}},
+    xaxis: {title: '采样点', range: sampleRange, gridcolor: '#f0f3f6'},
+    yaxis: {title: 'Grad-CAM', range: [0, 1.05], gridcolor: '#f0f3f6'},
+    height: 220,
+    margin: {l: 55, r: 20, t: 50, b: 50},
+    plot_bgcolor: 'white',
+    paper_bgcolor: 'white'
+  }, {responsive: true});
+}
+
+
+// ============================================================
+// 启动
+// ============================================================
+(async function init() {
+  await loadSamplesIndex();
+  await loadTasks();
+})();
+</script>
+
+</body>
+</html>
